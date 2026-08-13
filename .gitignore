@@ -1,0 +1,10 @@
+bin/
+obj/
+*.exe
+*.o
+*.obj
+freeglut-mingw.zip
+freeglut-src/
+*.log
+.DS_Store
+Thumbs.db
