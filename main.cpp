@@ -32,10 +32,34 @@ int treasureX, treasureY;
 int mazeNumber = 0;
 int stepsTaken = 0;
 int pathLength = 0;
+int lastTreasureMoveStep = 0;
+int treasureShiftCount = 0;
 bool missionComplete = false;
 bool showHelp = true;
 
+enum GameState {
+    STATE_MENU,
+    STATE_PLAYING
+};
+
+enum Difficulty {
+    DIFF_NORMAL,
+    DIFF_HARD,
+    DIFF_IMPOSSIBLE
+};
+
+GameState gameState = STATE_MENU;
+Difficulty difficulty = DIFF_NORMAL;
+int menuIndex = 0;
+int menuHover = -1;
+
+const int IMPOSSIBLE_MOVE_AFTER = 1000;
+const int IMPOSSIBLE_MOVE_EVERY = 500;
+
 void revealAround(int px, int py, int radius = 2);
+void revealLocalSquare(int px, int py, int size);
+void applyVision();
+void startGame(Difficulty d);
 
 static int irand(int n) {
     if (n <= 0) return 0;
@@ -173,7 +197,72 @@ void initMaze() {
     maze[playerY][playerX] = 0;
     maze[treasureY][treasureX] = 2;
 
-    revealAround(playerX, playerY, 2);
+    lastTreasureMoveStep = 0;
+    treasureShiftCount = 0;
+
+    applyVision();
+}
+
+static const char* difficultyName() {
+    if (difficulty == DIFF_HARD) return "HARD";
+    if (difficulty == DIFF_IMPOSSIBLE) return "IMPOSSIBLE";
+    return "NORMAL";
+}
+
+static void relocateTreasure() {
+    if (maze[treasureY][treasureX] == 2)
+        maze[treasureY][treasureX] = 0;
+
+    int nx, ny;
+    farthestFrom(playerX, playerY, nx, ny);
+    if (nx == playerX && ny == playerY) {
+        for (int y = 1; y < ROWS - 1 && nx == playerX && ny == playerY; y++) {
+            for (int x = 1; x < COLS - 1; x++) {
+                if (maze[y][x] != 1 && !(x == playerX && y == playerY)) {
+                    nx = x;
+                    ny = y;
+                    break;
+                }
+            }
+        }
+    }
+
+    treasureX = nx;
+    treasureY = ny;
+    maze[treasureY][treasureX] = 2;
+    lastTreasureMoveStep = stepsTaken;
+    treasureShiftCount++;
+}
+
+static bool tryMove(int nx, int ny) {
+    if (missionComplete) return false;
+    if (nx < 0 || nx >= COLS || ny < 0 || ny >= ROWS) return false;
+    if (maze[ny][nx] == 1) return false;
+
+    playerX = nx;
+    playerY = ny;
+    stepsTaken++;
+
+    applyVision();
+
+    if (maze[playerY][playerX] == 2) {
+        missionComplete = true;
+        return true;
+    }
+
+    if (difficulty == DIFF_IMPOSSIBLE &&
+        stepsTaken >= IMPOSSIBLE_MOVE_AFTER &&
+        (stepsTaken - IMPOSSIBLE_MOVE_AFTER) % IMPOSSIBLE_MOVE_EVERY == 0) {
+        relocateTreasure();
+    }
+    return true;
+}
+
+void startGame(Difficulty d) {
+    difficulty = d;
+    missionComplete = false;
+    gameState = STATE_PLAYING;
+    initMaze();
 }
 
 // ================== REVEAL SYSTEM ==================
@@ -183,12 +272,34 @@ void revealAround(int px, int py, int radius) {
             int nx = px + dx;
             int ny = py + dy;
             if (nx >= 0 && nx < COLS && ny >= 0 && ny < ROWS) {
-                // circular-ish reveal
                 if (dx*dx + dy*dy <= radius*radius + 1)
                     revealed[ny][nx] = true;
             }
         }
     }
+}
+
+void revealLocalSquare(int px, int py, int size) {
+    for (int y = 0; y < ROWS; y++)
+        for (int x = 0; x < COLS; x++)
+            revealed[y][x] = false;
+
+    int half = size / 2;
+    for (int dy = -half; dy <= half; dy++) {
+        for (int dx = -half; dx <= half; dx++) {
+            int nx = px + dx;
+            int ny = py + dy;
+            if (nx >= 0 && nx < COLS && ny >= 0 && ny < ROWS)
+                revealed[ny][nx] = true;
+        }
+    }
+}
+
+void applyVision() {
+    if (difficulty == DIFF_NORMAL)
+        revealAround(playerX, playerY, 2);
+    else
+        revealLocalSquare(playerX, playerY, 5);
 }
 
 // ================== DRAWING HELPERS ==================
@@ -220,9 +331,64 @@ void drawText(float x, float y, const char* text, void* font = GLUT_BITMAP_HELVE
     }
 }
 
+static void menuLayout(float& boxX, float& boxW, float& firstY, float& boxH, float& gap) {
+    boxW = 520;
+    boxH = 88;
+    gap = 16;
+    boxX = (windowWidth - boxW) * 0.5f;
+    firstY = 250;
+}
+
+// ================== MENU ==================
+void displayMenu() {
+    drawRect(0, 0, windowWidth, windowHeight, 0.07f, 0.08f, 0.11f);
+
+    glColor3f(1.0f, 0.85f, 0.32f);
+    drawText(windowWidth / 2 - 120, 90, "TREASURE MAZE", GLUT_BITMAP_TIMES_ROMAN_24);
+    glColor3f(0.65f, 0.7f, 0.85f);
+    drawText(windowWidth / 2 - 95, 125, "Choose your hunt", GLUT_BITMAP_HELVETICA_18);
+
+    const char* names[3] = {"NORMAL", "HARD", "IMPOSSIBLE"};
+    const char* lines[3] = {
+        "Classic fog of war. The map reveals as you walk.",
+        "Only a 5x5 around you is visible. The rest stays hidden.",
+        "Hard rules. After 1000 steps the treasure moves every 500 steps."
+    };
+
+    float boxX, boxW, firstY, boxH, gap;
+    menuLayout(boxX, boxW, firstY, boxH, gap);
+
+    for (int i = 0; i < 3; i++) {
+        float y = firstY + i * (boxH + gap);
+        bool selected = (menuIndex == i) || (menuHover == i);
+        if (selected)
+            drawRect(boxX - 4, y - 4, boxW + 8, boxH + 8, 0.95f, 0.75f, 0.25f);
+        drawRect(boxX, y, boxW, boxH, selected ? 0.16f : 0.12f, selected ? 0.18f : 0.14f, selected ? 0.26f : 0.20f);
+
+        if (i == 0) glColor3f(0.45f, 0.9f, 0.55f);
+        else if (i == 1) glColor3f(1.0f, 0.7f, 0.3f);
+        else glColor3f(1.0f, 0.4f, 0.4f);
+        drawText(boxX + 24, y + 34, names[i], GLUT_BITMAP_HELVETICA_18);
+
+        glColor3f(0.7f, 0.74f, 0.86f);
+        drawText(boxX + 24, y + 62, lines[i], GLUT_BITMAP_HELVETICA_12);
+    }
+
+    glColor3f(0.5f, 0.55f, 0.7f);
+    drawText(windowWidth / 2 - 195, windowHeight - 40,
+             "Up / Down to select    Enter to start    ESC to quit",
+             GLUT_BITMAP_HELVETICA_12);
+}
+
 // ================== DISPLAY ==================
 void display() {
     glClear(GL_COLOR_BUFFER_BIT);
+
+    if (gameState == STATE_MENU) {
+        displayMenu();
+        glutSwapBuffers();
+        return;
+    }
 
     // Background
     drawRect(0, 0, windowWidth, windowHeight, 0.08f, 0.09f, 0.12f);
@@ -272,14 +438,24 @@ void display() {
     drawRect(0, 0, windowWidth, HUD_H, 0.12f, 0.14f, 0.2f);
     glColor3f(0.7f, 0.75f, 0.9f);
     char title[80];
-    sprintf(title, "TREASURE MAZE  |  Maze #%d  |  Find the Golden Treasure", mazeNumber);
+    sprintf(title, "TREASURE MAZE  |  %s  |  Maze #%d", difficultyName(), mazeNumber);
     drawText(15, 32, title);
 
-    char status[120];
+    char status[160];
     if (missionComplete) {
         glColor3f(0.3f, 1.0f, 0.5f);
         sprintf(status, "DONE in %d steps  |  R = New Maze", stepsTaken);
         drawText(windowWidth - 300, 32, status);
+    } else if (difficulty == DIFF_IMPOSSIBLE) {
+        glColor3f(1.0f, 0.55f, 0.45f);
+        if (stepsTaken < IMPOSSIBLE_MOVE_AFTER) {
+            sprintf(status, "Steps: %d   Shift in %d", stepsTaken, IMPOSSIBLE_MOVE_AFTER - stepsTaken);
+        } else {
+            int nextAt = IMPOSSIBLE_MOVE_AFTER;
+            while (nextAt <= stepsTaken) nextAt += IMPOSSIBLE_MOVE_EVERY;
+            sprintf(status, "Steps: %d   Next shift: %d", stepsTaken, nextAt - stepsTaken);
+        }
+        drawText(windowWidth - 280, 32, status);
     } else {
         glColor3f(0.6f, 0.7f, 0.85f);
         sprintf(status, "Steps: %d   Pos: %d,%d", stepsTaken, playerX, playerY);
@@ -289,7 +465,10 @@ void display() {
     drawRect(0, windowHeight - HELP_H, windowWidth, HELP_H, 0.10f, 0.12f, 0.16f);
     if (showHelp && !missionComplete) {
         glColor3f(0.5f, 0.55f, 0.7f);
-        drawText(15, windowHeight - 16, "Arrow Keys / WASD to Move   |   R = New Maze   |   H = Toggle Help");
+        if (lastTreasureMoveStep > 0 && lastTreasureMoveStep == stepsTaken)
+            drawText(15, windowHeight - 16, "The treasure shifted to a new location!");
+        else
+            drawText(15, windowHeight - 16, "WASD / Arrows move   |   R = New Maze   |   ESC = Menu");
     }
 
     // Mission Complete Overlay
@@ -306,19 +485,46 @@ void display() {
         drawText(windowWidth/2 - 110, windowHeight/2 - 20, "MISSION COMPLETE!", GLUT_BITMAP_TIMES_ROMAN_24);
         glColor3f(0.8f, 0.85f, 1.0f);
         drawText(windowWidth/2 - 90, windowHeight/2 + 20, "You found the Treasure!", GLUT_BITMAP_HELVETICA_18);
-        drawText(windowWidth/2 - 70, windowHeight/2 + 50, "Press R to Play Again", GLUT_BITMAP_HELVETICA_12);
+        drawText(windowWidth/2 - 90, windowHeight/2 + 50, "R = New Maze    ESC = Menu", GLUT_BITMAP_HELVETICA_12);
     }
 
     glutSwapBuffers();
 }
 
+static int menuIndexAt(int mx, int my) {
+    float boxX, boxW, firstY, boxH, gap;
+    menuLayout(boxX, boxW, firstY, boxH, gap);
+    for (int i = 0; i < 3; i++) {
+        float y = firstY + i * (boxH + gap);
+        if (mx >= boxX && mx <= boxX + boxW && my >= y && my <= y + boxH)
+            return i;
+    }
+    return -1;
+}
+
 // ================== INPUT ==================
 void keyboard(unsigned char key, int x, int y) {
-    if (key == 27) exit(0); // ESC
+    if (gameState == STATE_MENU) {
+        if (key == 27) exit(0);
+        if (key == '\r' || key == '\n' || key == ' ') {
+            startGame((Difficulty)menuIndex);
+            glutPostRedisplay();
+            return;
+        }
+        if (key == '1') { startGame(DIFF_NORMAL); glutPostRedisplay(); return; }
+        if (key == '2') { startGame(DIFF_HARD); glutPostRedisplay(); return; }
+        if (key == '3') { startGame(DIFF_IMPOSSIBLE); glutPostRedisplay(); return; }
+        return;
+    }
+
+    if (key == 27) {
+        gameState = STATE_MENU;
+        glutPostRedisplay();
+        return;
+    }
 
     if (key == 'r' || key == 'R') {
-        initMaze();
-        missionComplete = false;
+        startGame(difficulty);
         glutPostRedisplay();
         return;
     }
@@ -329,49 +535,59 @@ void keyboard(unsigned char key, int x, int y) {
         return;
     }
 
-    if (missionComplete) return;
-
     int nx = playerX;
     int ny = playerY;
-
     if (key == 'w' || key == 'W') ny--;
     if (key == 's' || key == 'S') ny++;
     if (key == 'a' || key == 'A') nx--;
     if (key == 'd' || key == 'D') nx++;
 
-    if (nx >= 0 && nx < COLS && ny >= 0 && ny < ROWS && maze[ny][nx] != 1) {
-        playerX = nx;
-        playerY = ny;
-        stepsTaken++;
-        revealAround(playerX, playerY, 2);
-
-        if (maze[playerY][playerX] == 2) {
-            missionComplete = true;
-        }
-        glutPostRedisplay();
+    if (nx != playerX || ny != playerY) {
+        if (tryMove(nx, ny))
+            glutPostRedisplay();
     }
 }
 
 void specialKeys(int key, int x, int y) {
-    if (missionComplete) return;
+    if (gameState == STATE_MENU) {
+        if (key == GLUT_KEY_UP) {
+            menuIndex = (menuIndex + 2) % 3;
+            glutPostRedisplay();
+        } else if (key == GLUT_KEY_DOWN) {
+            menuIndex = (menuIndex + 1) % 3;
+            glutPostRedisplay();
+        }
+        return;
+    }
 
     int nx = playerX;
     int ny = playerY;
-
     if (key == GLUT_KEY_UP)    ny--;
     if (key == GLUT_KEY_DOWN)  ny++;
     if (key == GLUT_KEY_LEFT)  nx--;
     if (key == GLUT_KEY_RIGHT) nx++;
 
-    if (nx >= 0 && nx < COLS && ny >= 0 && ny < ROWS && maze[ny][nx] != 1) {
-        playerX = nx;
-        playerY = ny;
-        stepsTaken++;
-        revealAround(playerX, playerY, 2);
+    if (tryMove(nx, ny))
+        glutPostRedisplay();
+}
 
-        if (maze[playerY][playerX] == 2) {
-            missionComplete = true;
-        }
+void mouse(int button, int state, int x, int y) {
+    if (gameState != STATE_MENU || button != GLUT_LEFT_BUTTON || state != GLUT_DOWN)
+        return;
+    int hit = menuIndexAt(x, y);
+    if (hit >= 0) {
+        menuIndex = hit;
+        startGame((Difficulty)hit);
+        glutPostRedisplay();
+    }
+}
+
+void mouseMove(int x, int y) {
+    if (gameState != STATE_MENU) return;
+    int hit = menuIndexAt(x, y);
+    if (hit != menuHover) {
+        menuHover = hit;
+        if (hit >= 0) menuIndex = hit;
         glutPostRedisplay();
     }
 }
@@ -399,12 +615,13 @@ int main(int argc, char** argv) {
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 
     srand((unsigned)time(NULL));
-    initMaze();
 
     glutDisplayFunc(display);
     glutReshapeFunc(reshape);
     glutKeyboardFunc(keyboard);
     glutSpecialFunc(specialKeys);
+    glutMouseFunc(mouse);
+    glutPassiveMotionFunc(mouseMove);
 
     glutMainLoop();
     return 0;
